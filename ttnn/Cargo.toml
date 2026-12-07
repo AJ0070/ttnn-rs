@@ -1,0 +1,22 @@
+[package]
+name = "ttnn"
+version = "0.1.0"
+edition = "2021"
+description = "Rust bindings to TT-NN (Tenstorrent) through a C ABI shim, with Candle interop"
+license = "Apache-2.0"
+links = "ttrs_shim"
+build = "build.rs"
+
+[features]
+default = ["candle"]
+candle = ["dep:candle-core"]
+
+[dependencies]
+candle-core = { version = "0.4.1", optional = true }
+
+[dev-dependencies]
+candle-core = "0.4.1"
+candle-nn = "0.4.1"
+candle-transformers = "0.4.1"
+anyhow = "1"
+serde_json = "1"
