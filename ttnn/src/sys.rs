@@ -38,9 +38,14 @@ extern "C" {
     pub fn ttrs_permute(a: *const ttrs_tensor, dims: *const i64, rank: usize) -> *mut ttrs_tensor;
     pub fn ttrs_transpose(a: *const ttrs_tensor, d0: i64, d1: i64) -> *mut ttrs_tensor;
     pub fn ttrs_to_layout(a: *const ttrs_tensor, layout: c_int) -> *mut ttrs_tensor;
+    pub fn ttrs_height_shard(a: *const ttrs_tensor, num_cores: usize) -> *mut ttrs_tensor;
     pub fn ttrs_typecast(a: *const ttrs_tensor, dtype: c_int) -> *mut ttrs_tensor;
     pub fn ttrs_sdpa(q: *const ttrs_tensor, k: *const ttrs_tensor, v: *const ttrs_tensor, mask: *const ttrs_tensor, causal: c_int, scale: c_float) -> *mut ttrs_tensor;
     pub fn ttrs_slice(a: *const ttrs_tensor, begins: *const i32, ends: *const i32, rank: usize) -> *mut ttrs_tensor;
     pub fn ttrs_sum(a: *const ttrs_tensor, dim: c_int, keepdim: c_int) -> *mut ttrs_tensor;
     pub fn ttrs_mean(a: *const ttrs_tensor, dim: c_int, keepdim: c_int) -> *mut ttrs_tensor;
+    pub fn ttrs_paged_update_cache(cache: *mut ttrs_tensor, input: *const ttrs_tensor, update_idxs: *const u32, n_idxs: usize, update_idxs_tensor: *const ttrs_tensor, share_cache: c_int, page_table: *const ttrs_tensor, batch_offset: u32) -> c_int;
+    pub fn ttrs_fill_cache(cache: *const ttrs_tensor, input: *const ttrs_tensor, batch_idx: u32, update_idx: u32) -> *mut ttrs_tensor;
+    pub fn ttrs_sdpa_decode(q: *const ttrs_tensor, k: *const ttrs_tensor, v: *const ttrs_tensor, is_causal: c_int, mask: *const ttrs_tensor, cur_pos: *const u32, n_pos: usize, cur_pos_tensor: *const ttrs_tensor, scale: c_float, has_scale: c_int) -> *mut ttrs_tensor;
+    pub fn ttrs_paged_sdpa_decode(q: *const ttrs_tensor, k: *const ttrs_tensor, v: *const ttrs_tensor, page_table: *const ttrs_tensor, is_causal: c_int, mask: *const ttrs_tensor, cur_pos_tensor: *const ttrs_tensor, scale: c_float, has_scale: c_int) -> *mut ttrs_tensor;
 }

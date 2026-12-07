@@ -5,6 +5,7 @@
 #include <ttnn/device.hpp>
 #include <ttnn/tensor/tensor.hpp>
 #include <ttnn/operations/core/core.hpp>
+#include <ttnn/operations/core/to_memory_config/to_memory_config_op.hpp>
 #include <ttnn/operations/eltwise/binary/binary.hpp>
 #include <ttnn/operations/eltwise/unary/unary.hpp>
 #include <ttnn/operations/matmul/matmul.hpp>
@@ -17,6 +18,9 @@
 #include <ttnn/operations/data_movement/transpose/transpose.hpp>
 #include <ttnn/operations/copy/typecast/typecast.hpp>
 #include <ttnn/operations/transformer/sdpa/sdpa.hpp>
+#include <ttnn/operations/transformer/sdpa_decode/sdpa_decode.hpp>
+#include <ttnn/operations/experimental/paged_cache/paged_cache.hpp>
+#include <ttnn/operations/kv_cache/kv_cache.hpp>
 #include <ttnn/operations/reduction/generic/generic_reductions.hpp>
 #include <ttnn/operations/data_movement/slice/slice.hpp>
 #include <tt-metalium/data_formats/bfloat16.hpp>
@@ -258,6 +262,21 @@ ttrs_tensor* ttrs_transpose(const ttrs_tensor* a, int64_t d0, int64_t d1) {
 ttrs_tensor* ttrs_to_layout(const ttrs_tensor* a, int layout) {
     return guard([&]() -> ttrs_tensor* { return wrap(ttnn::to_layout(a->t, to_layout_enum(layout))); });
 }
+ttrs_tensor* ttrs_height_shard(const ttrs_tensor* a, size_t num_cores) {
+    return guard([&]() -> ttrs_tensor* {
+        const auto& ps = a->t.padded_shape();
+        const uint32_t w = ps[-1];
+        const uint32_t rows = ps.volume() / w;
+        const uint32_t sh = rows / static_cast<uint32_t>(num_cores);
+        auto grid_size = a->t.device()->compute_with_storage_grid_size();
+        const uint32_t nx = static_cast<uint32_t>(std::min<size_t>(num_cores, grid_size.x));
+        const uint32_t ny = static_cast<uint32_t>(num_cores) / nx;
+        ttnn::CoreRangeSet grid(ttnn::CoreRange(ttnn::CoreCoord{0, 0}, ttnn::CoreCoord{nx - 1, ny - 1}));
+        tt::tt_metal::ShardSpec spec(grid, {sh, w}, tt::tt_metal::ShardOrientation::ROW_MAJOR);
+        ttnn::MemoryConfig mc(ttnn::TensorMemoryLayout::HEIGHT_SHARDED, tt::tt_metal::BufferType::L1, spec);
+        return wrap(ttnn::to_memory_config(a->t, mc));
+    });
+}
 ttrs_tensor* ttrs_typecast(const ttrs_tensor* a, int dtype) {
     return guard([&]() -> ttrs_tensor* { return wrap(ttnn::typecast(a->t, to_dtype(dtype))); });
 }
@@ -278,6 +297,54 @@ ttrs_tensor* ttrs_sum(const ttrs_tensor* a, int dim, int keepdim) {
 }
 ttrs_tensor* ttrs_mean(const ttrs_tensor* a, int dim, int keepdim) {
     return guard([&]() -> ttrs_tensor* { return wrap(ttnn::mean(a->t, dim, keepdim != 0)); });
+}
+
+int ttrs_paged_update_cache(ttrs_tensor* cache, const ttrs_tensor* input,
+    const uint32_t* update_idxs, size_t n_idxs, const ttrs_tensor* update_idxs_tensor,
+    int share_cache, const ttrs_tensor* page_table, uint32_t batch_offset) {
+    int r = guard([&]() -> int {
+        std::vector<uint32_t> idxs(update_idxs, update_idxs + n_idxs);
+        std::optional<const ttnn::Tensor> it =
+            update_idxs_tensor ? std::optional<const ttnn::Tensor>(update_idxs_tensor->t) : std::nullopt;
+        std::optional<bool> share = share_cache < 0 ? std::nullopt : std::optional<bool>(share_cache != 0);
+        std::optional<const ttnn::Tensor> pt =
+            page_table ? std::optional<const ttnn::Tensor>(page_table->t) : std::nullopt;
+        // In-place op: it returns the cache handle it was given.
+        cache->t = ttnn::experimental::paged_update_cache(
+            cache->t, input->t, idxs, it, share, pt, batch_offset, std::nullopt, std::nullopt);
+        return 0;
+    });
+    return g_err.empty() ? r : 1;
+}
+ttrs_tensor* ttrs_fill_cache(const ttrs_tensor* cache, const ttrs_tensor* input, uint32_t batch_idx, uint32_t update_idx) {
+    return guard([&]() -> ttrs_tensor* { return wrap(ttnn::fill_cache(cache->t, input->t, batch_idx, update_idx)); });
+}
+ttrs_tensor* ttrs_sdpa_decode(const ttrs_tensor* q, const ttrs_tensor* k, const ttrs_tensor* v,
+    int is_causal, const ttrs_tensor* mask, const uint32_t* cur_pos, size_t n_pos,
+    const ttrs_tensor* cur_pos_tensor, float scale, int has_scale) {
+    return guard([&]() -> ttrs_tensor* {
+        std::vector<uint32_t> pos(cur_pos, cur_pos + n_pos);
+        std::optional<const ttnn::Tensor> m = mask ? std::optional<const ttnn::Tensor>(mask->t) : std::nullopt;
+        std::optional<const ttnn::Tensor> cp =
+            cur_pos_tensor ? std::optional<const ttnn::Tensor>(cur_pos_tensor->t) : std::nullopt;
+        std::optional<float> sc = has_scale ? std::optional<float>(scale) : std::nullopt;
+        return wrap(ttnn::transformer::scaled_dot_product_attention_decode(
+            q->t, k->t, v->t, is_causal != 0, m, pos, cp, std::nullopt, sc, std::nullopt,
+            std::nullopt, std::nullopt, std::nullopt, std::nullopt));
+    });
+}
+ttrs_tensor* ttrs_paged_sdpa_decode(const ttrs_tensor* q, const ttrs_tensor* k, const ttrs_tensor* v,
+    const ttrs_tensor* page_table, int is_causal, const ttrs_tensor* mask,
+    const ttrs_tensor* cur_pos_tensor, float scale, int has_scale) {
+    return guard([&]() -> ttrs_tensor* {
+        std::optional<const ttnn::Tensor> m = mask ? std::optional<const ttnn::Tensor>(mask->t) : std::nullopt;
+        std::optional<const ttnn::Tensor> cp =
+            cur_pos_tensor ? std::optional<const ttnn::Tensor>(cur_pos_tensor->t) : std::nullopt;
+        std::optional<float> sc = has_scale ? std::optional<float>(scale) : std::nullopt;
+        return wrap(ttnn::transformer::paged_scaled_dot_product_attention_decode(
+            q->t, k->t, v->t, page_table->t, is_causal != 0, m, cp, std::nullopt, sc, std::nullopt,
+            std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, 0, 0));
+    });
 }
 
 }  // extern "C"

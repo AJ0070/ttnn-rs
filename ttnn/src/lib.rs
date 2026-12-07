@@ -213,6 +213,10 @@ impl Tensor {
     pub fn to_layout(&self, l: Layout) -> Result<Tensor> {
         self.wrap(unsafe { sys::ttrs_to_layout(self.ptr, l as i32) })
     }
+    /// Move to a HEIGHT_SHARDED L1 layout over `num_cores` (needed by the cache update ops).
+    pub fn height_shard(&self, num_cores: usize) -> Result<Tensor> {
+        self.wrap(unsafe { sys::ttrs_height_shard(self.ptr, num_cores) })
+    }
     pub fn to_dtype(&self, d: DType) -> Result<Tensor> {
         self.wrap(unsafe { sys::ttrs_typecast(self.ptr, d as i32) })
     }
@@ -231,6 +235,65 @@ impl Tensor {
     }
     pub fn mean(&self, dim: i32, keepdim: bool) -> Result<Tensor> {
         self.wrap(unsafe { sys::ttrs_mean(self.ptr, dim, keepdim as i32) })
+    }
+    /// Write one row per batch into the KV cache in place. `input` is [1, batch, heads, head_dim];
+    /// `update_idxs` holds the cache row for each batch.
+    pub fn paged_update_cache(&mut self, input: &Tensor, update_idxs: &[u32], share_cache: Option<bool>) -> Result<()> {
+        let share = share_cache.map_or(-1, |s| s as i32);
+        let rc = unsafe {
+            sys::ttrs_paged_update_cache(
+                self.ptr,
+                input.ptr,
+                update_idxs.as_ptr(),
+                update_idxs.len(),
+                std::ptr::null(),
+                share,
+                std::ptr::null(),
+                0,
+            )
+        };
+        if rc != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+    /// Copy `input` [1, heads, seq, head_dim] into `cache` row `batch_idx` starting at `update_idx`.
+    pub fn fill_cache(&self, input: &Tensor, batch_idx: u32, update_idx: u32) -> Result<Tensor> {
+        self.wrap(unsafe { sys::ttrs_fill_cache(self.ptr, input.ptr, batch_idx, update_idx) })
+    }
+    /// Decode attention: q [1, batch, heads, head_dim], k/v [batch, kv_heads, max_seq, head_dim].
+    /// `cur_pos` is the current token index per batch (inclusive). Output is [1, batch, padded_heads, head_dim].
+    pub fn sdpa_decode(q: &Tensor, k: &Tensor, v: &Tensor, cur_pos: &[u32], scale: Option<f32>) -> Result<Tensor> {
+        let (sp, hs) = match scale {
+            Some(s) => (s, 1),
+            None => (0.0, 0),
+        };
+        q.wrap(unsafe {
+            sys::ttrs_sdpa_decode(
+                q.ptr,
+                k.ptr,
+                v.ptr,
+                1,
+                std::ptr::null(),
+                cur_pos.as_ptr(),
+                cur_pos.len(),
+                std::ptr::null(),
+                sp,
+                hs,
+            )
+        })
+    }
+    /// Paged decode attention over a page table.
+    pub fn paged_sdpa_decode(q: &Tensor, k: &Tensor, v: &Tensor, page_table: &Tensor, scale: Option<f32>) -> Result<Tensor> {
+        let (sp, hs) = match scale {
+            Some(s) => (s, 1),
+            None => (0.0, 0),
+        };
+        q.wrap(unsafe {
+            sys::ttrs_paged_sdpa_decode(
+                q.ptr, k.ptr, v.ptr, page_table.ptr, 1, std::ptr::null(), std::ptr::null(), sp, hs,
+            )
+        })
     }
 }
 
